@@ -1,5 +1,8 @@
 use clap::{Args, Subcommand};
-use rbxcloud::rbx::{types::UniverseId, v2::universe::UpdateUniverseInfo};
+use rbxcloud::rbx::{
+    types::UniverseId,
+    v2::universe::{RestartServersOptions, UpdateUniverseInfo},
+};
 
 #[derive(Debug, Subcommand)]
 pub enum UniverseCommands {
@@ -18,11 +21,26 @@ pub enum UniverseCommands {
         api_key: String,
     },
 
-    /// Restart servers
+    /// Restart servers running an outdated version (or all servers with
+    /// --all-versions), optionally letting players drain first
     Restart {
         /// Universe ID
         #[clap(short, long, value_parser)]
         universe_id: u64,
+
+        /// Only restart these places (repeat or comma-separate). Defaults to
+        /// every active place
+        #[clap(short = 'P', long, value_parser, value_delimiter = ',')]
+        place_ids: Vec<u64>,
+
+        /// Also restart servers already running the latest version
+        #[clap(long, value_parser, default_value_t = false)]
+        all_versions: bool,
+
+        /// Stop matchmaking to old servers and shut them down after this many
+        /// minutes (1-60) instead of immediately
+        #[clap(short = 'b', long, value_parser = clap::value_parser!(u32).range(1..=60))]
+        bleed_off: Option<u32>,
 
         /// Roblox Open Cloud API Key
         #[clap(short, long, value_parser, env = "RBXCLOUD_API_KEY")]
@@ -100,11 +118,20 @@ impl Universe {
 
             UniverseCommands::Restart {
                 universe_id,
+                place_ids,
+                all_versions,
+                bleed_off,
                 api_key,
             } => {
                 let client = super::v2_client(&api_key)?;
                 let universe_client = client.universe(UniverseId(universe_id));
-                let res = universe_client.restart_servers().await;
+                let res = universe_client
+                    .restart_servers(RestartServersOptions {
+                        place_ids,
+                        close_all_versions: all_versions,
+                        bleed_off_minutes: bleed_off,
+                    })
+                    .await;
                 match res {
                     Ok(()) => Ok(Some("servers restarted".to_string())),
                     Err(err) => Err(anyhow::anyhow!(err)),

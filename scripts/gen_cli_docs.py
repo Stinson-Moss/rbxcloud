@@ -148,8 +148,8 @@ PAGES = {
         "assets",
         "Upload and manage assets, their versions, and who may use them.",
         {
-            "create": "rbxcloud assets create -t decal-png -n Logo -d \"Game logo\" -c user -i 156 -f logo.png -a MY_KEY",
-            "update": "rbxcloud assets update -t model-fbx -i 123456 -f model.fbx -a MY_KEY",
+            "create": "rbxcloud assets create -t animation-rbxm -n Wave -d \"Wave emote\" -c user -i 156 -f wave.rbxm -a MY_KEY",
+            "update": "rbxcloud assets update -i 123456 -n \"Sword v2\" --preview 222=\"Front view\" --social-link github=https://github.com/me/sword -a MY_KEY",
             "get-operation": "rbxcloud assets get-operation -i OPERATION_ID -p -a MY_KEY",
             "get": "rbxcloud assets get -i 123456 -p -a MY_KEY",
             "archive": "rbxcloud assets archive -i 123456 -a MY_KEY",
@@ -157,6 +157,7 @@ PAGES = {
             "versions": "rbxcloud assets versions -i 123456 -p -a MY_KEY",
             "get-version": "rbxcloud assets get-version -i 123456 -V 3 -p -a MY_KEY",
             "rollback": "rbxcloud assets rollback -i 123456 -V 3 -a MY_KEY",
+            "set-version-state": "rbxcloud assets set-version-state -i 123456 -V 3 -s published -a MY_KEY",
             "grant-permission": "rbxcloud assets grant-permission -i 111,222 -t universe -s 12345 -a MY_KEY",
             "quotas": "rbxcloud assets quotas -U 156 -p -a MY_KEY",
         },

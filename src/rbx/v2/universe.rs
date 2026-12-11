@@ -141,6 +141,55 @@ pub struct UpdateUniverseParams {
 
 pub struct RestartUniverseServersParams {
     pub universe_id: UniverseId,
+    pub options: RestartServersOptions,
+}
+
+/// Which servers to restart, and how.
+///
+/// The default restarts every place's servers that are running an outdated
+/// version, shutting them down immediately.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RestartServersOptions {
+    /// Only restart servers for these places. Empty means every active place.
+    pub place_ids: Vec<u64>,
+    /// Also restart servers already running the latest version. Without
+    /// this, servers are only restarted if a newer version has been published.
+    pub close_all_versions: bool,
+    /// Stop matchmaking to old servers and let players drain for this many
+    /// minutes (1-60) before shutting them down, instead of shutting down
+    /// immediately.
+    pub bleed_off_minutes: Option<u32>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RestartServersRequest<'a> {
+    #[serde(skip_serializing_if = "<[u64]>::is_empty")]
+    place_ids: &'a [u64],
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    close_all_versions: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    bleed_off_servers: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    bleed_off_duration_minutes: Option<u32>,
+}
+
+impl RestartServersOptions {
+    fn request_body(&self) -> Result<RestartServersRequest<'_>, Error> {
+        if let Some(minutes) = self.bleed_off_minutes {
+            if !(1..=60).contains(&minutes) {
+                return Err(Error::InvalidArgument(format!(
+                    "bleed-off duration must be 1-60 minutes, got {minutes}"
+                )));
+            }
+        }
+        Ok(RestartServersRequest {
+            place_ids: &self.place_ids,
+            close_all_versions: self.close_all_versions,
+            bleed_off_servers: self.bleed_off_minutes.is_some(),
+            bleed_off_duration_minutes: self.bleed_off_minutes,
+        })
+    }
 }
 
 pub struct PublishUniverseMessageParams {
@@ -202,15 +251,8 @@ pub async fn restart_universe_servers(
         universeId = params.universe_id,
     );
 
-    let body = "{}";
-
-    let res = http
-        .post(url)
-        .header("Content-Type", "application/json")
-        .body(body)
-        .send()
-        .await?;
-
+    let body = params.options.request_body()?;
+    let res = http.post(url).json(&body).send().await?;
     http::empty(res).await
 }
 
@@ -233,4 +275,50 @@ pub async fn publish_message(
         .send()
         .await?;
     http::empty(res).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn body(options: &RestartServersOptions) -> serde_json::Value {
+        serde_json::to_value(options.request_body().unwrap()).unwrap()
+    }
+
+    #[test]
+    fn default_restart_sends_empty_body() {
+        assert_eq!(
+            body(&RestartServersOptions::default()),
+            serde_json::json!({})
+        );
+    }
+
+    #[test]
+    fn restart_with_bleed_off() {
+        let options = RestartServersOptions {
+            place_ids: vec![1, 2],
+            close_all_versions: true,
+            bleed_off_minutes: Some(15),
+        };
+        assert_eq!(
+            body(&options),
+            serde_json::json!({
+                "placeIds": [1, 2],
+                "closeAllVersions": true,
+                "bleedOffServers": true,
+                "bleedOffDurationMinutes": 15
+            })
+        );
+    }
+
+    #[test]
+    fn restart_rejects_bad_bleed_off() {
+        for minutes in [0, 61] {
+            let options = RestartServersOptions {
+                bleed_off_minutes: Some(minutes),
+                ..Default::default()
+            };
+            assert!(options.request_body().is_err());
+        }
+    }
 }

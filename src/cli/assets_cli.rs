@@ -6,8 +6,9 @@ use rbxcloud::rbx::{
     error::Error,
     v1::{
         assets::{
-            AssetCreation, AssetCreationContext, AssetCreator, AssetGroupCreator, AssetType,
-            AssetUserCreator,
+            AssetContent, AssetCreation, AssetCreationContext, AssetCreator, AssetGroupCreator,
+            AssetMetadataUpdate, AssetPreview, AssetPrivacy, AssetSocialLink, AssetSocialLinkType,
+            AssetType, AssetUserCreator, AssetVersionState, ChildAssetsMode,
         },
         ArchiveAsset, CreateAsset, GetAsset, GetAssetOperation, UpdateAsset,
     },
@@ -48,7 +49,8 @@ pub enum PermissionSubjectType {
 pub enum AssetsCommands {
     /// Create an asset
     Create {
-        /// Asset type
+        /// Asset type. Inferred from the file extension when omitted, except
+        /// for .rbxm/.rbxmx (animation or model) which must be given
         #[clap(short = 't', long, value_enum)]
         asset_type: Option<AssetType>,
 
@@ -76,6 +78,11 @@ pub enum AssetsCommands {
         #[clap(short, long, value_parser)]
         filepath: String,
 
+        /// Privacy for the new asset (for types that allow overriding it).
+        /// Images used as another asset's icon must be open-use
+        #[clap(long, value_enum)]
+        privacy: Option<AssetPrivacy>,
+
         /// Pretty-print the JSON response
         #[clap(short, long, value_parser, default_value_t = false)]
         pretty: bool,
@@ -85,9 +92,11 @@ pub enum AssetsCommands {
         api_key: String,
     },
 
-    /// Update an asset
+    /// Update an asset's content (Models, Animations, Places), its metadata,
+    /// or both
     Update {
-        /// Asset type
+        /// Asset type of the new file. Inferred from the file extension when
+        /// omitted, except for .rbxm/.rbxmx (animation or model)
         #[clap(short = 't', long, value_enum)]
         asset_type: Option<AssetType>,
 
@@ -95,9 +104,44 @@ pub enum AssetsCommands {
         #[clap(short = 'i', long, value_parser)]
         asset_id: u64,
 
-        /// File (full or relative path)
+        /// New content file (full or relative path), creating a new version
         #[clap(short, long, value_parser)]
-        filepath: String,
+        filepath: Option<String>,
+
+        /// New display name
+        #[clap(short = 'n', long, value_parser)]
+        display_name: Option<String>,
+
+        /// New description (up to 1000 characters)
+        #[clap(short, long, value_parser)]
+        description: Option<String>,
+
+        /// Icon image asset ID (must be a square, open-use image)
+        #[clap(long, value_parser)]
+        icon: Option<u64>,
+
+        /// Preview asset, as ID or ID=ALT_TEXT (repeat for several; replaces
+        /// all existing previews)
+        #[clap(long = "preview", value_parser = parse_preview, conflicts_with = "clear_previews")]
+        previews: Vec<AssetPreview>,
+
+        /// Remove all previews
+        #[clap(long, value_parser, default_value_t = false)]
+        clear_previews: bool,
+
+        /// Set a social link, as TYPE=URI (repeatable). Types: facebook,
+        /// twitter, youtube, twitch, discord, github, roblox, guilded,
+        /// dev-forum, try-asset
+        #[clap(long = "social-link", value_parser = parse_social_link)]
+        social_links: Vec<(AssetSocialLinkType, AssetSocialLink)>,
+
+        /// Remove a social link by type (repeatable)
+        #[clap(long = "remove-social-link", value_enum)]
+        remove_social_links: Vec<AssetSocialLinkType>,
+
+        /// Publish the version created by a content update (Places)
+        #[clap(long, value_parser, default_value_t = false, requires = "filepath")]
+        publish: bool,
 
         /// Pretty-print the JSON response
         #[clap(short, long, value_parser, default_value_t = false)]
@@ -216,6 +260,28 @@ pub enum AssetsCommands {
         common: AssetCommon,
     },
 
+    /// Change the state of an asset version, e.g. publish a draft
+    SetVersionState {
+        /// Asset ID
+        #[clap(short = 'i', long, value_parser)]
+        asset_id: u64,
+
+        /// Version number
+        #[clap(short = 'V', long, value_parser)]
+        version: u64,
+
+        /// State to move the version to
+        #[clap(short, long, value_enum)]
+        state: AssetVersionState,
+
+        /// How to apply the change to a composite asset's child assets
+        #[clap(short, long, value_enum)]
+        children: Option<ChildAssetsMode>,
+
+        #[clap(flatten)]
+        common: AssetCommon,
+    },
+
     /// Grant a user, group, or experience permission to use or edit assets
     GrantPermission {
         /// Asset IDs (repeat or comma-separate)
@@ -278,17 +344,54 @@ fn create_context_from_creator_type(
     match creator_type {
         CreatorType::User => AssetCreationContext {
             expected_price: Some(expected_price),
+            asset_privacy: None,
             creator: AssetCreator::User(AssetUserCreator {
                 user_id: creator_id.to_string(),
             }),
         },
         CreatorType::Group => AssetCreationContext {
             expected_price: Some(expected_price),
+            asset_privacy: None,
             creator: AssetCreator::Group(AssetGroupCreator {
                 group_id: creator_id.to_string(),
             }),
         },
     }
+}
+
+/// `123` or `assets/123` -> `assets/123`.
+fn asset_path(id: &str) -> Result<String, String> {
+    let id = id.trim();
+    let id = id.strip_prefix("assets/").unwrap_or(id);
+    id.parse::<u64>()
+        .map(|id| format!("assets/{id}"))
+        .map_err(|_| format!("'{id}' is not an asset ID"))
+}
+
+fn parse_preview(s: &str) -> Result<AssetPreview, String> {
+    let (id, alt_text) = match s.split_once('=') {
+        Some((id, alt)) => (id, Some(alt.to_string())),
+        None => (s, None),
+    };
+    Ok(AssetPreview {
+        asset: asset_path(id)?,
+        alt_text,
+    })
+}
+
+fn parse_social_link(s: &str) -> Result<(AssetSocialLinkType, AssetSocialLink), String> {
+    use clap::ValueEnum;
+    let (kind, uri) = s
+        .split_once('=')
+        .ok_or_else(|| format!("expected TYPE=URI, got '{s}'"))?;
+    let kind = AssetSocialLinkType::from_str(kind.trim(), true)?;
+    Ok((
+        kind,
+        AssetSocialLink {
+            title: None,
+            uri: uri.trim().to_string(),
+        },
+    ))
 }
 
 fn infer_asset_type_from_filepath(filepath: &String) -> Result<AssetType, Error> {
@@ -315,13 +418,15 @@ impl Assets {
                 creator_id,
                 creator_type,
                 filepath,
+                privacy,
                 pretty,
                 api_key,
             } => {
                 let rbx_cloud = super::v1_client(&api_key)?;
                 let assets = rbx_cloud.assets();
-                let creation_context =
+                let mut creation_context =
                     create_context_from_creator_type(creator_type, creator_id, expected_price);
+                creation_context.asset_privacy = privacy;
                 let asset_type = match asset_type {
                     Some(t) => Ok(t),
                     None => infer_asset_type_from_filepath(&filepath),
@@ -354,33 +459,57 @@ impl Assets {
                 asset_type,
                 asset_id,
                 filepath,
+                display_name,
+                description,
+                icon,
+                previews,
+                clear_previews,
+                social_links,
+                remove_social_links,
+                publish,
                 pretty,
                 api_key,
             } => {
+                let content = match filepath {
+                    Some(filepath) => Some(AssetContent {
+                        asset_type: match asset_type {
+                            Some(t) => t,
+                            None => infer_asset_type_from_filepath(&filepath)?,
+                        },
+                        filepath,
+                    }),
+                    None => None,
+                };
+                let previews = if clear_previews {
+                    Some(vec![])
+                } else if previews.is_empty() {
+                    None
+                } else {
+                    Some(previews)
+                };
+                let social_links = social_links
+                    .into_iter()
+                    .map(|(kind, link)| (kind, Some(link)))
+                    .chain(remove_social_links.into_iter().map(|kind| (kind, None)))
+                    .collect();
+                let metadata = AssetMetadataUpdate {
+                    display_name,
+                    description,
+                    icon: icon.map(|id| format!("assets/{id}")),
+                    previews,
+                    social_links,
+                    published: publish.then_some(true),
+                };
                 let rbx_cloud = super::v1_client(&api_key)?;
-                let assets = rbx_cloud.assets();
-                let asset_type = match asset_type {
-                    Some(t) => Ok(t),
-                    None => infer_asset_type_from_filepath(&filepath),
-                }?;
-                let res = assets
+                let res = rbx_cloud
+                    .assets()
                     .update(&UpdateAsset {
                         asset_id,
-                        asset_type,
-                        filepath,
+                        content,
+                        metadata,
                     })
-                    .await;
-                match res {
-                    Ok(data) => {
-                        let r = if pretty {
-                            serde_json::to_string_pretty(&data)?
-                        } else {
-                            serde_json::to_string(&data)?
-                        };
-                        Ok(Some(r))
-                    }
-                    Err(err) => Err(anyhow::anyhow!(err)),
-                }
+                    .await?;
+                to_json(&res, pretty)
             }
 
             AssetsCommands::GetOperation {
@@ -508,6 +637,21 @@ impl Assets {
                 to_json(&res, common.pretty)
             }
 
+            AssetsCommands::SetVersionState {
+                asset_id,
+                version,
+                state,
+                children,
+                common,
+            } => {
+                let rbx_cloud = super::v1_client(&common.api_key)?;
+                let res = rbx_cloud
+                    .assets()
+                    .change_version_state(asset_id, version, state, children)
+                    .await?;
+                to_json(&res, common.pretty)
+            }
+
             AssetsCommands::GrantPermission {
                 asset_ids,
                 subject_type,
@@ -542,5 +686,32 @@ impl Assets {
                 to_json(&res, common.pretty)
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_previews() {
+        assert_eq!(
+            parse_preview("123=Front view").unwrap(),
+            AssetPreview {
+                asset: "assets/123".into(),
+                alt_text: Some("Front view".into()),
+            }
+        );
+        assert_eq!(parse_preview("assets/9").unwrap().asset, "assets/9");
+        assert!(parse_preview("abc").is_err());
+    }
+
+    #[test]
+    fn parses_social_links() {
+        let (kind, link) = parse_social_link("dev-forum=https://devforum.roblox.com/t/1").unwrap();
+        assert_eq!(kind, AssetSocialLinkType::DevForum);
+        assert_eq!(link.uri, "https://devforum.roblox.com/t/1");
+        assert!(parse_social_link("github").is_err());
+        assert!(parse_social_link("myspace=https://x").is_err());
     }
 }

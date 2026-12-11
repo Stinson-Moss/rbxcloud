@@ -39,6 +39,9 @@ pub enum Error {
 
     /// A secret could not be encrypted.
     EncryptionError(String),
+
+    /// A request was built with invalid or conflicting arguments.
+    InvalidArgument(String),
 }
 
 impl std::error::Error for Error {
@@ -82,6 +85,7 @@ impl std::fmt::Display for Error {
         match self {
             Self::FileLoadError(s) => write!(f, "failed to read file: {s}"),
             Self::InferAssetTypeError(s) => write!(f, "failed to infer asset type: {s}"),
+            Self::InvalidArgument(s) => write!(f, "invalid argument: {s}"),
             Self::HttpStatusError { code, msg } => write!(f, "http {code}: {msg}"),
             Self::ReqwestError(e) => write!(f, "request failed: {e}"),
             Self::IOError(e) => write!(f, "io error: {e}"),

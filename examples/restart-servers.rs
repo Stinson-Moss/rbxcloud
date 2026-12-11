@@ -1,4 +1,8 @@
-use rbxcloud::rbx::{error::Error, types::UniverseId, v2::Client};
+use rbxcloud::rbx::{
+    error::Error,
+    types::UniverseId,
+    v2::{universe::RestartServersOptions, Client},
+};
 
 async fn restart_servers() -> Result<(), Error> {
     // Inputs:
@@ -8,7 +12,15 @@ async fn restart_servers() -> Result<(), Error> {
     let client = Client::new(api_key);
     let universe_client = client.universe(UniverseId(universe_id));
 
-    universe_client.restart_servers().await
+    // Restart every server (not just outdated ones), giving players
+    // 10 minutes to finish up before old servers shut down.
+    universe_client
+        .restart_servers(RestartServersOptions {
+            close_all_versions: true,
+            bleed_off_minutes: Some(10),
+            ..Default::default()
+        })
+        .await
 }
 
 #[tokio::main]

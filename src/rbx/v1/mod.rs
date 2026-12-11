@@ -16,7 +16,7 @@ use serde::de::DeserializeOwned;
 
 use self::{
     assets::{
-        AssetCreation, AssetGetOperation, AssetOperation, AssetType, CreateAssetParams,
+        AssetCreation, AssetGetOperation, AssetOperation, CreateAssetParams,
         CreateAssetParamsWithContents, UpdateAssetParams,
     },
     datastore::{
@@ -519,11 +519,8 @@ pub struct CreateAssetWithContents<'a> {
     pub contents: &'a [u8],
 }
 
-pub struct UpdateAsset {
-    pub asset_id: u64,
-    pub asset_type: AssetType,
-    pub filepath: String,
-}
+/// Update an asset's content, metadata, or both.
+pub type UpdateAsset = UpdateAssetParams;
 
 pub struct GetAssetOperation {
     pub operation_id: String,
@@ -565,17 +562,9 @@ impl RbxAssets {
         .await
     }
 
-    /// Update an asset
+    /// Update an asset's content, metadata, or both.
     pub async fn update(&self, params: &UpdateAsset) -> Result<AssetOperation, Error> {
-        assets::update_asset(
-            &self.http,
-            &UpdateAssetParams {
-                asset_id: params.asset_id,
-                asset_type: params.asset_type,
-                filepath: params.filepath.clone(),
-            },
-        )
-        .await
+        assets::update_asset(&self.http, params).await
     }
 
     /// Get asset information
@@ -639,6 +628,24 @@ impl RbxAssets {
         version_number: u64,
     ) -> Result<assets::AssetVersion, Error> {
         assets::rollback_asset_version(&self.http, asset_id, version_number).await
+    }
+
+    /// Move an asset version to a new state, e.g. publish a draft.
+    pub async fn change_version_state(
+        &self,
+        asset_id: u64,
+        version_number: u64,
+        state: assets::AssetVersionState,
+        child_assets_mode: Option<assets::ChildAssetsMode>,
+    ) -> Result<AssetOperation, Error> {
+        assets::change_asset_version_state(
+            &self.http,
+            asset_id,
+            version_number,
+            state,
+            child_assets_mode,
+        )
+        .await
     }
 
     /// Grant a user, group, or universe permission to use or edit assets.

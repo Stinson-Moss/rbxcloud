@@ -36,6 +36,26 @@ pub struct AssetCreationContext {
     /// Roblox rejects an explicit `null` (see issue #33).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expected_price: Option<u64>,
+    /// Privacy for the new asset, for types that allow overriding it. An
+    /// image must be `OpenUse` to be used as another asset's icon.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asset_privacy: Option<AssetPrivacy>,
+}
+
+/// Who may use an asset. See
+/// <https://create.roblox.com/docs/projects/assets/privacy>.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub enum AssetPrivacy {
+    /// The asset type's default privacy.
+    Default,
+    /// Anyone may use the asset.
+    OpenUse,
+    /// Only the owner and those granted permission may use the asset.
+    Restricted,
+    /// A value added by Roblox after this version of rbxcloud.
+    #[serde(other)]
+    #[value(skip)]
+    Unknown,
 }
 
 #[derive(Deserialize, Debug)]
@@ -70,10 +90,100 @@ pub struct CreateAssetParamsWithContents<'a> {
     pub contents: &'a [u8],
 }
 
+/// Update an asset's content, its metadata, or both.
 pub struct UpdateAssetParams {
     pub asset_id: u64,
+    /// New content, creating a new version. Only Model, Animation and Place
+    /// content can be updated.
+    pub content: Option<AssetContent>,
+    pub metadata: AssetMetadataUpdate,
+}
+
+/// A file to upload as an asset's content.
+pub struct AssetContent {
     pub asset_type: AssetType,
     pub filepath: String,
+}
+
+/// Metadata fields to change on an existing asset. Fields left as `None`
+/// are untouched.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AssetMetadataUpdate {
+    pub display_name: Option<String>,
+    /// Up to 1000 characters.
+    pub description: Option<String>,
+    /// Icon image, as `assets/{id}`. Must be a square, Open Use image.
+    pub icon: Option<String>,
+    /// Replaces all previews. `Some(vec![])` removes them.
+    pub previews: Option<Vec<AssetPreview>>,
+    /// Social links to set (`Some`) or remove (`None`). Assets can have at
+    /// most three.
+    pub social_links: Vec<(AssetSocialLinkType, Option<AssetSocialLink>)>,
+    /// Whether to publish the version created by a content update (used
+    /// for Places).
+    pub published: Option<bool>,
+}
+
+impl AssetMetadataUpdate {
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// A preview shown on an asset's store page.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AssetPreview {
+    /// The preview asset, as `assets/{id}`. Must be an Image, except that
+    /// Places may have one GamePreviewVideo and Models, MeshParts and Plugins
+    /// one StorePreviewVideo.
+    pub asset: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alt_text: Option<String>,
+}
+
+/// A social media link on an asset.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct AssetSocialLink {
+    /// Optional title; not shown on the Creator Hub.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// Must match the link type's expected format, e.g.
+    /// `https://twitch.tv/your-channel` for Twitch.
+    pub uri: String,
+}
+
+/// The kinds of social link an asset can have.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, clap::ValueEnum)]
+pub enum AssetSocialLinkType {
+    Facebook,
+    Twitter,
+    Youtube,
+    Twitch,
+    Discord,
+    Github,
+    Roblox,
+    Guilded,
+    DevForum,
+    TryAsset,
+}
+
+impl AssetSocialLinkType {
+    /// The request field name, e.g. `githubSocialLink`.
+    pub fn field_name(&self) -> &'static str {
+        match self {
+            Self::Facebook => "facebookSocialLink",
+            Self::Twitter => "twitterSocialLink",
+            Self::Youtube => "youtubeSocialLink",
+            Self::Twitch => "twitchSocialLink",
+            Self::Discord => "discordSocialLink",
+            Self::Github => "githubSocialLink",
+            Self::Roblox => "robloxSocialLink",
+            Self::Guilded => "guildedSocialLink",
+            Self::DevForum => "devForumSocialLink",
+            Self::TryAsset => "tryAssetSocialLink",
+        }
+    }
 }
 
 pub struct GetAssetOperationParams {
@@ -97,6 +207,10 @@ pub struct AssetOperation {
     pub done: Option<bool>,
     pub error: Option<AssetErrorStatus>,
     pub response: Option<ProtobufAny>,
+    /// Any other fields, e.g. the updated asset when a metadata-only update
+    /// completes immediately.
+    #[serde(flatten)]
+    pub extra: serde_json::Map<String, serde_json::Value>,
 }
 
 #[derive(Serialize, Deserialize, Debug)]
@@ -104,6 +218,9 @@ pub struct AssetOperation {
 pub struct ProtobufAny {
     #[serde(rename = "@type")]
     pub message_type: String,
+    /// The message's fields (e.g. the created asset's ID and metadata).
+    #[serde(flatten)]
+    pub fields: serde_json::Map<String, serde_json::Value>,
 }
 
 #[derive(Serialize, Deserialize, Debug)]
@@ -159,8 +276,18 @@ pub struct AssetErrorStatus {
     pub details: Vec<ProtobufAny>,
 }
 
-#[derive(Debug, Clone, Copy, clap::ValueEnum, Deserialize)]
+/// The kind of file to upload, which sets both the asset type and the
+/// content type Roblox expects. See
+/// <https://create.roblox.com/docs/cloud/guides/usage-assets#supported-asset-types-and-limits>.
+///
+/// Only Animation and Model assets can have their content updated; the
+/// others can only be created.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum, Deserialize)]
 pub enum AssetType {
+    /// Animation exported from Studio as a binary model (`.rbxm`)
+    AnimationRbxm,
+    /// Animation exported from Studio as an XML model (`.rbxmx`)
+    AnimationRbxmx,
     AudioMp3,
     AudioOgg,
     AudioFlac,
@@ -169,39 +296,83 @@ pub enum AssetType {
     DecalJpeg,
     DecalBmp,
     DecalTga,
+    /// Image usable directly in texture properties (unlike a Decal)
+    ImagePng,
+    /// Image usable directly in texture properties (unlike a Decal)
+    ImageJpeg,
+    /// Image usable directly in texture properties (unlike a Decal)
+    ImageBmp,
+    /// Image usable directly in texture properties (unlike a Decal)
+    ImageTga,
     ModelFbx,
+    ModelGltf,
+    ModelGlb,
+    /// Model saved from Studio (`.rbxm`); uploaded as a package
+    ModelRbxm,
+    /// Model saved from Studio (`.rbxmx`); uploaded as a package
+    ModelRbxmx,
+    VideoMp4,
+    VideoMov,
 }
 
-#[derive(Debug, Clone, Copy, clap::ValueEnum, Serialize, Deserialize)]
+/// The asset type Roblox reports for an existing asset.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum, Serialize, Deserialize)]
 pub enum AssetTypeCategory {
+    Animation,
     Audio,
     Decal,
+    Image,
+    Mesh,
     Model,
+    Video,
+    /// Any asset type this version of rbxcloud doesn't know about.
+    #[serde(other)]
+    Unknown,
 }
 
 impl AssetType {
     fn content_type(&self) -> &'static str {
         match self {
+            // Roblox documents `model/x-rbxm` for both binary and XML files.
+            Self::AnimationRbxm | Self::AnimationRbxmx | Self::ModelRbxm | Self::ModelRbxmx => {
+                "model/x-rbxm"
+            }
             Self::AudioMp3 => "audio/mpeg",
             Self::AudioOgg => "audio/ogg",
             Self::AudioFlac => "audio/flac",
             Self::AudioWav => "audio/wav",
-            Self::DecalPng => "image/png",
-            Self::DecalJpeg => "image/jpeg",
-            Self::DecalBmp => "image/bmp",
-            Self::DecalTga => "image/tga",
+            Self::DecalPng | Self::ImagePng => "image/png",
+            Self::DecalJpeg | Self::ImageJpeg => "image/jpeg",
+            Self::DecalBmp | Self::ImageBmp => "image/bmp",
+            Self::DecalTga | Self::ImageTga => "image/tga",
             Self::ModelFbx => "model/fbx",
+            Self::ModelGltf => "model/gltf+json",
+            Self::ModelGlb => "model/gltf-binary",
+            Self::VideoMp4 => "video/mp4",
+            Self::VideoMov => "video/mov",
         }
     }
 
     fn asset_type(&self) -> &'static str {
         match self {
+            Self::AnimationRbxm | Self::AnimationRbxmx => "Animation",
             Self::AudioMp3 | Self::AudioOgg | Self::AudioFlac | Self::AudioWav => "Audio",
             Self::DecalPng | Self::DecalJpeg | Self::DecalBmp | Self::DecalTga => "Decal",
-            Self::ModelFbx => "Model",
+            Self::ImagePng | Self::ImageJpeg | Self::ImageBmp | Self::ImageTga => "Image",
+            Self::ModelFbx
+            | Self::ModelGltf
+            | Self::ModelGlb
+            | Self::ModelRbxm
+            | Self::ModelRbxmx => "Model",
+            Self::VideoMp4 | Self::VideoMov => "Video",
         }
     }
 
+    /// Guess the upload type from a file extension.
+    ///
+    /// Images infer as Decal (pass an `Image*` type explicitly to get an
+    /// asset ID usable in texture properties). `.rbxm`/`.rbxmx` can hold
+    /// either an animation or a model, so they must be given explicitly.
     pub fn try_from_extension(extension: &str) -> Result<Self, crate::rbx::error::Error> {
         match extension.to_lowercase().as_str() {
             "mp3" => Ok(Self::AudioMp3),
@@ -214,6 +385,15 @@ impl AssetType {
             "bmp" => Ok(Self::DecalBmp),
             "tga" => Ok(Self::DecalTga),
             "fbx" => Ok(Self::ModelFbx),
+            "gltf" => Ok(Self::ModelGltf),
+            "glb" => Ok(Self::ModelGlb),
+            "mp4" => Ok(Self::VideoMp4),
+            "mov" => Ok(Self::VideoMov),
+            ext @ ("rbxm" | "rbxmx") => Err(crate::rbx::error::Error::InferAssetTypeError(
+                format!(
+                    ".{ext} files can be animations or models; specify the asset type                      (animation-{ext} or model-{ext})"
+                ),
+            )),
             _ => Err(crate::rbx::error::Error::InferAssetTypeError(
                 "Unknown extension".to_string(),
             )),
@@ -283,34 +463,69 @@ pub async fn create_asset_with_contents<'a>(
     http::json::<AssetOperation>(res).await
 }
 
+fn update_request(params: &UpdateAssetParams) -> (serde_json::Value, Vec<&'static str>) {
+    let m = &params.metadata;
+    let mut request = serde_json::Map::new();
+    let mut mask = vec![];
+    request.insert("assetId".into(), params.asset_id.into());
+    if let Some(v) = &m.display_name {
+        request.insert("displayName".into(), v.clone().into());
+        mask.push("displayName");
+    }
+    if let Some(v) = &m.description {
+        request.insert("description".into(), v.clone().into());
+        mask.push("description");
+    }
+    if let Some(v) = &m.icon {
+        request.insert("icon".into(), v.clone().into());
+        mask.push("icon");
+    }
+    if let Some(v) = &m.previews {
+        request.insert("previews".into(), json!(v));
+        mask.push("previews");
+    }
+    for (kind, link) in &m.social_links {
+        if let Some(link) = link {
+            request.insert(kind.field_name().into(), json!(link));
+        }
+        mask.push(kind.field_name());
+    }
+    if let Some(v) = m.published {
+        request.insert("published".into(), v.into());
+    }
+    (serde_json::Value::Object(request), mask)
+}
+
+/// Update an asset's content, metadata, or both. Content updates return a
+/// long-running operation to poll with [`get_operation`].
 pub async fn update_asset(
     http: &HttpClient,
     params: &UpdateAssetParams,
 ) -> Result<AssetOperation, Error> {
-    let file_name = Path::new(&params.filepath)
-        .file_name()
-        .ok_or_else(|| Error::FileLoadError("Failed to parse file name from file path".into()))?
-        .to_os_string()
-        .into_string()
-        .map_err(|err| {
-            Error::FileLoadError(format!("Failed to convert file name into string: {err:?}"))
-        })?;
+    if params.content.is_none() && params.metadata.is_empty() {
+        return Err(Error::InvalidArgument(
+            "nothing to update: provide a file and/or metadata".into(),
+        ));
+    }
+    let (request, mask) = update_request(params);
+    let mut form = multipart::Form::new().text("request", serde_json::to_string(&request)?);
+    if let Some(content) = &params.content {
+        let file_name = Path::new(&content.filepath)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .ok_or_else(|| Error::FileLoadError("Failed to parse file name from file path".into()))?
+            .to_string();
+        let file = multipart::Part::bytes(fs::read(&content.filepath)?)
+            .file_name(file_name)
+            .mime_str(content.asset_type.content_type())?;
+        form = form.part("fileContent", file);
+    }
 
-    let file = multipart::Part::bytes(fs::read(&params.filepath)?)
-        .file_name(file_name)
-        .mime_str(params.asset_type.content_type())?;
-
-    let request_json = json!({
-        "assetId": params.asset_id,
-    });
-    let request = serde_json::to_string(&request_json)?;
-
-    let form = multipart::Form::new()
-        .text("request", request)
-        .part("fileContent", file);
-
-    let url = build_url(Some(params.asset_id));
-    let res = http.patch(url).multipart(form).send().await?;
+    let mut req = http.patch(build_url(Some(params.asset_id))).multipart(form);
+    if !mask.is_empty() {
+        req = req.query(&[("updateMask", mask.join(","))]);
+    }
+    let res = req.send().await?;
     http::json::<AssetOperation>(res).await
 }
 
@@ -460,6 +675,62 @@ pub async fn rollback_asset_version(
     http::json(res).await
 }
 
+/// The state to move an asset version to.
+#[derive(Serialize, Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub enum AssetVersionState {
+    #[serde(rename = "ASSET_VERSION_STATE_DRAFT")]
+    Draft,
+    #[serde(rename = "ASSET_VERSION_STATE_PUBLISHED")]
+    Published,
+    #[serde(rename = "ASSET_VERSION_STATE_REJECTED")]
+    Rejected,
+}
+
+/// How a version state change applies to a composite asset's children.
+#[derive(Serialize, Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub enum ChildAssetsMode {
+    /// Only change the parent asset.
+    #[serde(rename = "CHILD_ASSETS_MODE_PARENT_ONLY")]
+    ParentOnly,
+    /// Also change child assets, without waiting for them.
+    #[serde(rename = "CHILD_ASSETS_MODE_PROPAGATE")]
+    Propagate,
+    /// Also change child assets, and finish only once they have changed.
+    #[serde(rename = "CHILD_ASSETS_MODE_PROPAGATE_AND_WAIT")]
+    PropagateAndWait,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ChangeVersionStateRequest {
+    intended_version_state: AssetVersionState,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    child_assets_mode: Option<ChildAssetsMode>,
+}
+
+/// Move an asset version to a new state, e.g. publish a draft. Returns a
+/// long-running operation to poll with [`get_operation`].
+pub async fn change_asset_version_state(
+    http: &HttpClient,
+    asset_id: u64,
+    version_number: u64,
+    state: AssetVersionState,
+    child_assets_mode: Option<ChildAssetsMode>,
+) -> Result<AssetOperation, Error> {
+    let res = http
+        .post(format!(
+            "{}/versions/{version_number}:changeState",
+            build_url(Some(asset_id))
+        ))
+        .json(&ChangeVersionStateRequest {
+            intended_version_state: state,
+            child_assets_mode,
+        })
+        .send()
+        .await?;
+    http::json(res).await
+}
+
 // ------------------------------------------------------------- permissions
 
 /// Who is being granted access to assets.
@@ -564,6 +835,145 @@ mod tests {
     use super::*;
 
     #[test]
+    fn animation_upload_request() {
+        let asset = AssetCreation {
+            asset_type: AssetType::AnimationRbxm,
+            display_name: "Wave".into(),
+            description: "Wave emote".into(),
+            creation_context: AssetCreationContext {
+                creator: AssetCreator::User(AssetUserCreator {
+                    user_id: "156".into(),
+                }),
+                expected_price: None,
+                asset_privacy: None,
+            },
+        };
+        let json = serde_json::to_value(&asset).unwrap();
+        assert_eq!(json["assetType"], "Animation");
+        assert_eq!(AssetType::AnimationRbxm.content_type(), "model/x-rbxm");
+        assert_eq!(AssetType::ImagePng.asset_type(), "Image");
+    }
+
+    #[test]
+    fn metadata_only_update_request() {
+        let params = UpdateAssetParams {
+            asset_id: 42,
+            content: None,
+            metadata: AssetMetadataUpdate {
+                display_name: Some("Sword".into()),
+                previews: Some(vec![AssetPreview {
+                    asset: "assets/7".into(),
+                    alt_text: Some("Front".into()),
+                }]),
+                social_links: vec![
+                    (
+                        AssetSocialLinkType::Github,
+                        Some(AssetSocialLink {
+                            title: None,
+                            uri: "https://github.com/me/sword".into(),
+                        }),
+                    ),
+                    (AssetSocialLinkType::Discord, None),
+                ],
+                ..Default::default()
+            },
+        };
+        let (request, mask) = update_request(&params);
+        assert_eq!(
+            request,
+            json!({
+                "assetId": 42,
+                "displayName": "Sword",
+                "previews": [{"asset": "assets/7", "altText": "Front"}],
+                "githubSocialLink": {"uri": "https://github.com/me/sword"}
+            })
+        );
+        assert_eq!(
+            mask,
+            [
+                "displayName",
+                "previews",
+                "githubSocialLink",
+                "discordSocialLink"
+            ]
+        );
+    }
+
+    #[test]
+    fn content_update_has_no_mask() {
+        let params = UpdateAssetParams {
+            asset_id: 42,
+            content: Some(AssetContent {
+                asset_type: AssetType::ModelFbx,
+                filepath: "model.fbx".into(),
+            }),
+            metadata: AssetMetadataUpdate {
+                published: Some(true),
+                ..Default::default()
+            },
+        };
+        let (request, mask) = update_request(&params);
+        assert_eq!(request, json!({"assetId": 42, "published": true}));
+        assert!(mask.is_empty());
+    }
+
+    #[test]
+    fn version_state_request() {
+        let body = serde_json::to_value(ChangeVersionStateRequest {
+            intended_version_state: AssetVersionState::Published,
+            child_assets_mode: Some(ChildAssetsMode::PropagateAndWait),
+        })
+        .unwrap();
+        assert_eq!(
+            body,
+            json!({
+                "intendedVersionState": "ASSET_VERSION_STATE_PUBLISHED",
+                "childAssetsMode": "CHILD_ASSETS_MODE_PROPAGATE_AND_WAIT"
+            })
+        );
+    }
+
+    #[test]
+    fn operation_keeps_response_fields() {
+        let op: AssetOperation = serde_json::from_value(json!({
+            "path": "operations/abc",
+            "done": true,
+            "response": {
+                "@type": "type.googleapis.com/roblox.open_cloud.assets.v1.Asset",
+                "assetId": "123",
+                "displayName": "Wave"
+            }
+        }))
+        .unwrap();
+        let response = op.response.unwrap();
+        assert_eq!(response.fields["assetId"], "123");
+    }
+
+    #[test]
+    fn infer_from_extension() {
+        assert_eq!(
+            AssetType::try_from_extension("GLB").unwrap(),
+            AssetType::ModelGlb
+        );
+        assert_eq!(
+            AssetType::try_from_extension("mp4").unwrap(),
+            AssetType::VideoMp4
+        );
+        let err = AssetType::try_from_extension("rbxm")
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("animation-rbxm"), "{err}");
+    }
+
+    #[test]
+    fn asset_type_category_parses_new_and_unknown_types() {
+        let parse = |s: &str| serde_json::from_value::<AssetTypeCategory>(s.into()).unwrap();
+        assert_eq!(parse("Animation"), AssetTypeCategory::Animation);
+        assert_eq!(parse("Video"), AssetTypeCategory::Video);
+        assert_eq!(parse("SomethingNew"), AssetTypeCategory::Unknown);
+    }
+
+    #[test]
     fn grant_body() {
         let body = grant_request(
             PermissionSubject::Universe(42),
@@ -606,6 +1016,7 @@ mod tests {
                 user_id: "1".into(),
             }),
             expected_price: None,
+            asset_privacy: None,
         };
         assert_eq!(
             serde_json::to_value(ctx).unwrap(),

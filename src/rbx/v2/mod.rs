@@ -1306,11 +1306,17 @@ impl UniverseClient {
         .await
     }
 
-    pub async fn restart_servers(&self) -> Result<(), Error> {
+    /// Restart the universe's servers. `RestartServersOptions::default()`
+    /// restarts outdated servers in every place immediately.
+    pub async fn restart_servers(
+        &self,
+        options: universe::RestartServersOptions,
+    ) -> Result<(), Error> {
         universe::restart_universe_servers(
             &self.http,
             &RestartUniverseServersParams {
                 universe_id: self.universe_id,
+                options,
             },
         )
         .await
